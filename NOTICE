@@ -1,0 +1,80 @@
+Quota Pulse
+Copyright (c) 2026 Quota Pulse authors
+Licensed under the MIT License (see LICENSE).
+
+This product includes or derives from the following third-party work.
+
+1. Reset Watch (hermes-resetwatch)
+   Copyright (c) 2026 Adolanium. MIT License.
+   The data layer in src/plugin.src.js (session-scoped shell.exec, Hermes home
+   and Python discovery, shell quoting, pinned snapshot paging, snapshot-to-card
+   mapping) is ported and reduced from Reset Watch 0.2.31, commit 93dff24,
+   catalog/desktop/plugin.js. Quota Pulse also runs the probe.py installed by
+   Reset Watch at run time; it does not bundle or modify it.
+
+   MIT License
+
+   Copyright (c) 2026 Adolanium
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+   THE SOFTWARE.
+
+2. LobeHub Icons (@lobehub/icons-static-svg 1.107.0)
+   Copyright (c) 2023 LobeHub. MIT License.
+   The service logo shapes embedded in the plugin come from this package,
+   sanitized into design/logos-sanitized.json (originals in design/logos-raw/).
+   Embedded marks: Claude, OpenAI / ChatGPT, Codex, Grok, Gemini, Cursor,
+   OpenRouter, GitHub Copilot.
+
+   MIT License
+
+   Copyright (c) 2023 LobeHub
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+   THE SOFTWARE.
+
+3. Trademarks
+   The MIT license above covers the icon files as software. It does not grant
+   any right in the names or logos themselves, which belong to their owners:
+
+   - Claude: Anthropic
+   - OpenAI, ChatGPT, Codex: OpenAI
+   - Grok: xAI
+   - Gemini: Google
+   - Cursor: Anysphere
+   - OpenRouter: OpenRouter
+   - GitHub Copilot: GitHub
+
+   Each name and logo is used only to identify the service whose usage is
+   shown. Quota Pulse is an independent project. It is not affiliated with,
+   sponsored by or endorsed by any of these companies.

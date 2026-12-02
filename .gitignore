@@ -1,0 +1,10 @@
+tests/.build/
+.DS_Store
+# internal working files (briefs, run logs, local packages, reference copies)
+BRIEF-*.md
+REVISION-*.md
+LIVE-TEST-*.md
+HANDOFF.md
+_*.log
+package/
+reference/

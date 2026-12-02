@@ -1,0 +1,6 @@
+{
+  "name": "quota-pulse-tests",
+  "private": true,
+  "description": "Lets `node --test tests/` resolve the directory to the test file on Node 22. No dependencies.",
+  "main": "quota-pulse.test.mjs"
+}
