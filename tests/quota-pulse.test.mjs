@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadPlugin, distSource } from './load-plugin.mjs'
 import { build, parseSvg } from '../scripts/build.mjs'
+import './connected.test.mjs'
 
 const { plugin, t, sdk } = await loadPlugin()
 
@@ -78,9 +79,12 @@ test('dist has no network, eval or HTML-injection constructs', () => {
   for (const banned of [/\beval\s*\(/, /new\s+Function\b/, /innerHTML/, /dangerouslySetInnerHTML/, /\bfetch\s*\(/, /XMLHttpRequest/, /WebSocket/, /\bimport\s*\(/, /https?:\/\//]) {
     assert.ok(!banned.test(src), `dist contains ${banned}`)
   }
-  // Gateway methods used: config.show (read-only) and shell.exec, nothing else.
+  // Gateway methods used: config.show, model.options and shell.exec, nothing else.
   const methods = new Set([...src.matchAll(/request\(\s*'([\w.]+)'/g)].map(m => m[1]))
-  assert.deepEqual([...methods].sort(), ['config.show', 'shell.exec'])
+  assert.deepEqual([...methods].sort(), ['config.show', 'model.options', 'shell.exec'])
+  // The connected-list call never asks Hermes to refresh (that would fetch catalogs).
+  const body = src.slice(src.indexOf('async function fetchConnected'), src.indexOf('async function connectedFor'))
+  assert.ok(body.includes("'model.options'") && !/refresh\s*:/.test(body))
 })
 
 test('the only hardcoded colors are the three health colors', () => {
@@ -241,7 +245,7 @@ test('settings: hide, reorder and show extras', () => {
   assert.deepEqual(t.moveInOrder(['a', 'b', 'c'], 'c', -1), ['a', 'c', 'b'])
   assert.deepEqual(t.moveInOrder(['a', 'b', 'c'], 'a', -1), ['a', 'b', 'c'])
   const junk = t.normalizePrefs({ view: 'nope', hero: '<img>', order: ['zzz', 'grok', 'grok'], hidden: ['zzz'], chip: 'x' })
-  assert.deepEqual(junk, { view: 'strip', hero: 'claude', order: ['grok', 'claude', 'codex', 'gemini'], hidden: [], showExtras: false, chip: true, chipOff: [], chipOn: [] })
+  assert.deepEqual(junk, { view: 'strip', hero: 'claude', order: ['grok', 'claude', 'codex', 'gemini'], hidden: [], showExtras: false, chip: true, chipOff: [], chipOn: [], pageOff: [] })
 })
 
 test('before any data: waiting, never a made-up number', () => {
@@ -302,7 +306,7 @@ test('only structured display values are kept: no raw diagnostic text is stored'
   const slim = t.slimSnapshots(raw)
   assert.equal(slim.length, 1, 'odd provider ids and probe diagnostics are dropped')
   const [snap] = slim
-  assert.deepEqual(Object.keys(snap).sort(), ['auth_state', 'banked', 'error', 'observed_at', 'plan', 'provider', 'quota_state', 'stale', 'windows'])
+  assert.deepEqual(Object.keys(snap).sort(), ['auth_state', 'banked', 'error', 'has_details', 'observed_at', 'plan', 'provider', 'quota_state', 'stale', 'windows'])
   assert.deepEqual(Object.keys(snap.windows[0]).sort(), ['label', 'remaining_percent', 'reset_at', 'used_percent'])
   assert.equal(snap.error, 'auth')
   assert.equal(snap.banked, 2)
@@ -851,21 +855,25 @@ test('page closed + chip hidden: no query is mounted and nothing is requested', 
     assert.equal(queries.length, 0)
     t.ChipBody(node.props)
     assert.equal(queries.length, 1, 'chip on: exactly one query')
-    assert.equal(queries[0].refetchInterval, t.CHIP_POLL_MS)
+    assert.equal(queries[0].refetchInterval(), t.CHIP_POLL_MS)
     assert.equal(queries[0].refetchIntervalInBackground, false)
-    assert.equal(queries[0].refetchOnWindowFocus, false)
+    // 1.4: the chip refetches on window focus, but only once data is 2+ minutes old.
+    assert.equal(queries[0].refetchOnWindowFocus({ state: {} }), true)
+    assert.equal(queries[0].staleTime, 2 * 60_000)
+    assert.ok(queries[0].staleTime >= t.REFRESH_FLOOR_MS)
+    assert.ok(!String(queries[0].queryFn).includes('model.options'))
     assert.equal(queries[0].retry, false)
-    assert.equal(queries[0].enabled, true)
+    assert.equal(queries[0].enabled(), true)
     assert.equal(requests, 0, 'rendering never calls the gateway by itself')
 
     // No chat open, or offline: the query is mounted but switched off.
     sdk.host.state.focusedSessionId.set('')
     t.ChipBody(node.props)
-    assert.equal(queries[1].enabled, false)
+    assert.equal(queries[1].enabled(), false)
     sdk.host.state.focusedSessionId.set('s')
     sdk.host.state.gateway.set('closed')
     t.ChipBody(node.props)
-    assert.equal(queries[2].enabled, false)
+    assert.equal(queries[2].enabled(), false)
     assert.equal(requests, 0)
   } finally {
     sdk.host.state.gateway.set('open')
@@ -906,7 +914,8 @@ test('manual refresh has a 60 second floor', () => {
   assert.equal(calls, 1)
   assert.equal(t.REFRESH_FLOOR_MS, 60_000)
   assert.equal(t.PAGE_POLL_MS, 300_000)
-  assert.equal(t.CHIP_POLL_MS, 600_000)
+  assert.equal(t.CHIP_POLL_MS, 300_000)
+  assert.equal(t.CHIP_FOCUS_STALE_MS, 120_000)
 })
 
 test('preferences persist through ctx.storage', () => {
@@ -978,8 +987,9 @@ test('failures show a fixed line by category: page notice, chip tooltip and aria
   try {
     sdk.host.state.focusedSessionId.set('s')
     const chip = t.ChipBody({ prefs: t.normalizePrefs({}) })
-    assert.equal(chip.props.title, 'Open Usage — Refresh failed.')
-    assert.equal(chip.props['aria-label'], chip.props.title)
+    // 1.4: no native title (the hover card replaces it); the aria-label keeps the fixed line.
+    assert.equal(chip.props.title, undefined)
+    assert.equal(chip.props['aria-label'], 'Open Usage — Refresh failed.')
     assertNoDiagnostics(JSON.stringify(chip.props, (key, value) => (typeof value === 'function' ? undefined : value)))
   } finally {
     sdk.host.state.focusedSessionId.set('')
@@ -1024,7 +1034,7 @@ test('unknown owner: nothing is read, stored or requested, and the page says so 
       // Chip: query switched off, no stale numbers from the shared key.
       queries.length = 0
       const chip = t.ChipBody({ prefs: t.normalizePrefs({}) })
-      assert.equal(queries[0].enabled, false)
+      assert.equal(queries[0].enabled(), false)
       assert.equal(queries[0].initialData(), undefined)
       assert.equal(JSON.stringify(chip.props, (key, value) => (typeof value === 'function' ? undefined : value)).includes('64'), false)
     }

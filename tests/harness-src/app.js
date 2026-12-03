@@ -36,9 +36,42 @@
   const err = (kind, message) => Object.assign(new Error(message), { kind })
 
   const SCENARIOS = [
+    // Today's real shape: Claude week 27% left, Fable week 8% left.
+    {
+      id: 'today',
+      label: 'Today (Claude + Fable)',
+      make: () => ({
+        data: {
+          snapshots: slimSnapshots([
+            { provider: 'anthropic', plan: 'Max', windows: [
+              { label: 'Current week', used_percent: 64, reset_at: iso(4 * DAY + 7 * HOUR + 12 * MIN) },
+              { label: 'Fable week', used_percent: 88.5, reset_at: iso(4 * DAY + 7 * HOUR + 12 * MIN) }
+            ], details: [] },
+            { provider: 'openai-codex', plan: 'Pro', windows: [{ label: 'Weekly', used_percent: 1, reset_at: iso(6 * DAY + 11 * HOUR) }], details: ['You have 2 resets banked'] }
+          ]),
+          checkedAt: Date.now() - 2 * MIN, fetchedAt: Date.now() - 2 * MIN,
+          connected: [{ slug: 'grok', name: 'xAI Grok' }, { slug: 'anthropic', name: 'Claude' }, { slug: 'openai-codex', name: 'Codex' }]
+        }
+      })
+    },
+    { id: 'todayf', label: 'Today, Focus', make: () => ({ prefs: { view: 'focus', hero: 'claude' }, data: SCENARIOS[0].make().data }) },
     { id: 'sample', label: 'Sample data (64 / 91)', make: () => ({ data: data() }) },
     { id: 'low', label: 'Getting low + low', make: () => ({ data: data({ claudeUsed: 68, codexUsed: 91, session: true }) }) },
     { id: 'extras', label: 'With other services', make: () => ({ data: data({ extras: true }), prefs: { showExtras: true } }) },
+    // 1.3: services connected in Hermes (sample names only). Grok and Nous have no numbers.
+    {
+      id: 'connected',
+      label: 'Connected in Hermes',
+      make: () => ({
+        data: {
+          ...data(),
+          connected: [
+            { slug: 'grok', name: 'xAI Grok' }, { slug: 'anthropic', name: 'Claude' }, { slug: 'openai-codex', name: 'Codex' },
+            { slug: 'nous', name: 'Nous Portal' }, { slug: 'openrouter', name: 'OpenRouter' }
+          ]
+        }
+      })
+    },
     { id: 'error', label: 'Refresh failed (old data kept)', make: () => ({ data: data({}, 40 * MIN), error: err('failed', 'probe exit 1: ValueError: boom') }) },
     {
       id: 'stale',
@@ -128,5 +161,19 @@
 
   QP.mount(QP.jsx(StatusChip, {}), document.getElementById('chip'))
   QP.mount(QP.jsx(UsagePage, {}), document.getElementById('page'))
-  apply(SCENARIOS[0])
+  // "#today+card" opens the chip's hover card, for screenshots.
+  const [hashId, hashFlag] = location.hash.slice(1).split('+')
+  apply(SCENARIOS.find(s => s.id === hashId) || SCENARIOS[0])
+  // Headless Chrome resizes the viewport before capturing, which closes the
+  // card, so it is reopened after every resize.
+  if (hashFlag === 'card') {
+    const openCard = () => {
+      const chip = document.querySelector('#chip .qp-chip')
+      if (!chip) return
+      window.scrollTo(0, document.documentElement.scrollHeight)
+      setTimeout(() => chip.dispatchEvent(new MouseEvent('mouseenter')), 120)
+    }
+    setTimeout(openCard, 300)
+    window.addEventListener('resize', () => setTimeout(openCard, 50))
+  }
 })()

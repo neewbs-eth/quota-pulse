@@ -71,10 +71,12 @@ These lines describe `plugin.js` only. They are not claims about the probe.
 
 ## What it stores
 
-Two entries in the plugin's own storage:
+Three kinds of entries in the plugin's own storage:
 
-- `prefs`: view, hero, service order, hidden services, chip on or off, and
-  which services show in the status bar.
+- `prefs`: view, hero, service order, hidden services, which other services
+  show on the page, chip on or off, and which services show in the status bar.
+- `connected:<connection>:<profile>`: the last connected-provider list from
+  Hermes (service keys and short names only) and when it was fetched.
 - `cache:<connection>:<profile>`: the last good usage result for that Hermes
   connection and profile, and when it was checked. Only structured values are
   kept: provider id, plan (plain text, 24 characters at most), window labels
@@ -102,8 +104,20 @@ retry without the session id.
 
 ## Gateway calls
 
-`config.show` (read-only) and `shell.exec` (the command above), both sent to
-the profile that owns the open chat. No others.
+`config.show` (read-only), `model.options` (with `explicit_only`; `refresh` is
+never sent) and `shell.exec` (the command above), all sent to the profile that
+owns the open chat. No others.
+
+`model.options` is the call the Desktop chat model picker makes. Quota Pulse
+keeps only each connected provider's service key and short display name from
+it; models, URLs, environment variable names, usage and account labels in the
+answer are dropped. Although Quota Pulse keeps only provider identifiers and
+display names, this request can make Hermes read credentials, contact provider
+and pricing endpoints, refresh credentials, write model caches, and save
+discovered models for the selected custom endpoint. These are the same things
+Hermes does when you open the chat model picker; omitting refresh does not
+turn them all off. Quota Pulse asks on Refresh, and otherwise at most once a
+day while the Usage page is open; a failed attempt also waits a day.
 
 ## Uninstall
 

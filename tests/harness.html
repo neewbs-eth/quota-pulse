@@ -378,12 +378,15 @@ const { useEffect, useMemo, useRef, useState, jsx, jsxs } = QP.react
 
 const PLUGIN_ID = 'quota-pulse'
 const PLUGIN_NAME = 'Quota Pulse'
-const VERSION = '1.2.1'
+const VERSION = '1.4.1'
 const ROUTE = '/quota-pulse'
 
 const MINUTE = 60 * 1000
 const PAGE_POLL_MS = 5 * MINUTE
-const CHIP_POLL_MS = 10 * MINUTE
+// The status bar chip checks every five minutes while it is shown, and again
+// when the window comes back into focus if its numbers are over two minutes old.
+const CHIP_POLL_MS = 5 * MINUTE
+const CHIP_FOCUS_STALE_MS = 2 * MINUTE
 const REFRESH_FLOOR_MS = 60 * 1000
 const STALE_AFTER_MS = 15 * MINUTE
 const QUERY_KEY = [PLUGIN_ID, 'usage']
@@ -424,7 +427,7 @@ const PROVIDERS = [
       '3. Come back here and press Refresh.'
     ]
   },
-  { id: 'gemini', name: 'Gemini', logo: 'gemini', probe: [], soon: true }
+  { id: 'gemini', name: 'Gemini', logo: 'gemini', probe: [], hermes: ['gemini'], soon: true }
 ]
 const MAIN_IDS = PROVIDERS.map(p => p.id)
 
@@ -442,6 +445,22 @@ const EXTRA_LABELS = {
 }
 
 const EXTRA_LOGOS = { cursor: 'cursor', openrouter: 'openrouter', copilot: 'copilot' }
+
+// ── services connected in Hermes ──
+// Why a service connected in Hermes has no usage numbers. A missing reading
+// proves nothing about why (Reset Watch skips services silently), so there is
+// one neutral reason; never raw error text, never a guess about the engine.
+const CONNECTED_REASONS = {
+  unavailable: { short: 'usage unavailable', text: () => 'Reset Watch returned no usage numbers for this service.' }
+}
+// Extra guidance that is true whatever the cause.
+const CONNECTED_HINTS = {
+  grok: "Reset Watch uses the Grok CLI login to check limits. If you haven't signed in, run grok login."
+}
+
+function connectedReason() {
+  return 'unavailable'
+}
 
 // Fixed logo data, produced at build time from design/logos-sanitized.json
 // (LobeHub icons, MIT). Shape: [tag, props, children].
@@ -468,6 +487,8 @@ function remainingFromUsed(used) {
 // Short window names keep the tag on one line: "Current week" -> "weekly".
 function shortWindow(label) {
   const w = String(label || '').toLowerCase().replace(/\s+/g, ' ').trim()
+  // A model-scoped weekly limit ("Fable week") keeps its model name.
+  if (isScopedWindow(w)) return w
   if (/week/.test(w)) return 'weekly'
   if (/session|5 ?h/.test(w)) return 'session'
   if (/month/.test(w)) return 'monthly'
@@ -546,12 +567,52 @@ function errorMessage(error, fallback) {
 
 function providerKey(name) {
   const key = String(name || '').trim().toLowerCase()
-  if (key === 'claude') return 'anthropic'
+  // Hermes routes Claude through slugs like "claude-subscription-…".
+  if (key === 'claude' || /^claude[-_]/.test(key)) return 'anthropic'
   if (key === 'codex') return 'openai-codex'
   if (/^nous\b/.test(key)) return 'nous'
-  if (key === 'kimi-coding') return 'kimi'
-  if (key === 'xai-oauth' || key === 'xai') return 'grok'
+  if (key === 'kimi-coding' || /^kimi[-_]/.test(key)) return 'kimi'
+  if (key === 'xai-oauth' || key === 'xai' || key === 'xai-grok-oauth' || key === 'grok-oauth') return 'grok'
+  if (key === 'github-copilot' || key === 'copilot-acp') return 'copilot'
+  if (key === 'zai') return 'glm'
+  if (key === 'ollama-cloud') return 'ollama'
+  if (/^minimax[-_]/.test(key)) return 'minimax'
+  if (key === 'google-gemini' || key === 'google-ai-studio' || key === 'gemini-oauth') return 'gemini'
   return key
+}
+
+// One `model.options` provider row -> a Quota Pulse service key, or '' when
+// the row is not a connected subscription (signed out, a custom endpoint, a
+// local model, the MoA routing mode).
+function connectedKey(row) {
+  if (!row || typeof row !== 'object' || row.authenticated === false) return ''
+  if (row.is_user_defined === true || row.source === 'local-runtime') return ''
+  const slug = String(row.slug || '').trim().toLowerCase()
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug) || slug === 'moa' || slug === 'local' || /^custom\b/.test(slug)) return ''
+  const key = providerKey(slug)
+  return key === 'resetwatch' ? '' : key
+}
+
+// The connected list kept in memory and storage: service keys and short
+// display names only. Nothing else from the row (models, URLs, env names,
+// usage) is kept.
+function normalizeConnected(list) {
+  if (!Array.isArray(list)) return null
+  const out = []
+  const seen = new Set()
+  for (const item of list.slice(0, 64)) {
+    const slug = item && typeof item.slug === 'string' ? item.slug : ''
+    if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(slug) || seen.has(slug)) continue
+    seen.add(slug)
+    out.push({ slug, name: plainText(item.name, 32) })
+  }
+  return out
+}
+
+function parseConnected(payload) {
+  const rows = payload && Array.isArray(payload.providers) ? payload.providers : null
+  if (!rows) return null
+  return normalizeConnected(rows.map(row => ({ slug: connectedKey(row), name: row && row.name })))
 }
 
 function observedMillis(value) {
@@ -638,6 +699,8 @@ function slimSnapshots(list) {
       if (!w || typeof w !== 'object') continue
       windows.push({
         label: plainText(w.label, 24) || 'Limit',
+        ...(typeof w.model === 'string' && w.model.trim() ? { model: plainText(w.model, 40) } : {}),
+        ...(typeof w.scope === 'string' && w.scope.trim() ? { scope: plainText(w.scope, 40) } : {}),
         used_percent: clampPercent(w.used_percent),
         remaining_percent: clampPercent(w.remaining_percent),
         reset_at: resetIso(w.reset_at)
@@ -653,6 +716,9 @@ function slimSnapshots(list) {
       banked: Math.max(0, Math.min(999, banked || 0)),
       observed_at: observedMillis(snap.observed_at),
       stale: snap.stale === true,
+      // Whether the probe sent detail lines (an OpenRouter balance, say). The
+      // text itself is dropped; this only keeps such a card off "unavailable".
+      has_details: Array.isArray(snap.details) ? snap.details.some(line => typeof line === 'string' && line.trim()) : snap.has_details === true,
       windows
     })
   }
@@ -669,7 +735,7 @@ function titleCase(key) {
 
 // ───────────────────────────── preferences ─────────────────────────────
 
-const DEFAULT_PREFS = { view: 'strip', hero: 'claude', order: MAIN_IDS, hidden: [], showExtras: false, chip: true, chipOff: [], chipOn: [] }
+const DEFAULT_PREFS = { view: 'strip', hero: 'claude', order: MAIN_IDS, hidden: [], showExtras: false, chip: true, chipOff: [], chipOn: [], pageOff: [] }
 
 function idList(value, pattern) {
   if (!Array.isArray(value)) return []
@@ -697,7 +763,9 @@ function normalizePrefs(raw) {
     // chipOff: main services switched off for the status bar.
     // chipOn: other services switched on for it. Off unless listed here.
     chipOff: idList(p.chipOff, /^[a-z0-9_-]{1,40}$/),
-    chipOn: idList(p.chipOn, /^x:[a-z0-9_-]{1,40}$/)
+    chipOn: idList(p.chipOn, /^x:[a-z0-9_-]{1,40}$/),
+    // pageOff: other services switched off on the page (connected ones show by default).
+    pageOff: idList(p.pageOff, /^x:[a-z0-9_-]{1,40}$/)
   }
 }
 
@@ -717,17 +785,43 @@ function windowsFromSnapshot(snap, account) {
   const out = []
   for (const w of snap.windows || []) {
     const left = clampPercent(w.remaining_percent) ?? remainingFromUsed(w.used_percent)
-    out.push({ label: w.label || 'Limit', left, resetAt: w.reset_at || null, account })
+    out.push({ label: w.label || 'Limit', left, resetAt: w.reset_at || null, account, ...(w.model ? { model: w.model } : {}), ...(w.scope ? { scope: w.scope } : {}) })
   }
   return out
 }
 
-// The main number is the most constraining window: the lowest remaining.
-// Ties go to the window that resets later (it holds you back longer).
+// A model-only limit ("Fable week", "Opus week") stops one model, not the
+// service. It gets its own line under the main one, never the main number.
+// Unknown labels are general. Only known model families or explicit metadata
+// identify model scope; "Calendar week" must never silently lose its limit.
+function windowScope(window) {
+  const w = typeof window === 'string' ? { label: window } : window || {}
+  const label = String(w.label || '').replace(/\s+/g, ' ').trim()
+  const model = typeof w.model === 'string' ? plainText(w.model, 40) : ''
+  if (model) return model
+  const scope = typeof w.scope === 'string' ? plainText(w.scope, 40) : ''
+  if (scope) {
+    if (/^(all(?: models)?|general|global|service)$/i.test(scope)) return null
+    return /^model$/i.test(scope) ? label.replace(/\s+week$/i, '') || 'Model' : scope
+  }
+  const m = /^((?:fable|opus|sonnet|haiku)(?: \d+(?:\.\d+)*)?) week$/i.exec(label)
+  return m ? m[1] : null
+}
+
+function isScopedWindow(window) {
+  return windowScope(window) !== null
+}
+
+const hasNumber = w => w.left !== null && w.left !== undefined
+
+// The main number is the most constraining window that limits every model:
+// the lowest remaining. Ties go to the window that resets later (it holds you
+// back longer). Model-only windows count only when there is nothing else.
 function mostConstraining(windows) {
+  const list = (windows || []).filter(hasNumber)
+  const general = list.filter(w => !isScopedWindow(w))
   let best = null
-  for (const w of windows || []) {
-    if (w.left === null || w.left === undefined) continue
+  for (const w of general.length ? general : list) {
     if (!best || w.left < best.left) best = w
     else if (w.left === best.left) {
       const a = Date.parse(w.resetAt || '')
@@ -744,13 +838,17 @@ function serviceFromSnapshots(def, snaps, loaded) {
     name: def.name,
     logo: def.logo || '',
     main: def.main !== false,
+    connected: def.connected === true,
+    reason: '',
     state: 'ok',
     left: null,
     health: 'none',
     plan: '',
     win: '',
+    mainScope: null,
     resetAt: null,
     windows: [],
+    subs: [],
     details: [],
     banked: 0,
     error: '',
@@ -759,10 +857,23 @@ function serviceFromSnapshots(def, snaps, loaded) {
     help: [],
     tag: { text: '', alert: false }
   }
-  if (def.soon) {
+  const asConnected = reason => {
+    const why = CONNECTED_REASONS[reason] || CONNECTED_REASONS.unavailable
+    const key = def.key || (def.probe || [])[0] || ''
+    const hint = CONNECTED_HINTS[key]
+    return {
+      ...base,
+      state: 'connected',
+      reason,
+      tag: { text: 'connected · no numbers', alert: false },
+      help: ['Connected in Hermes · no usage numbers.', why.text(def.name), ...(hint ? [hint] : [])]
+    }
+  }
+  if (def.soon && !(def.connected && loaded)) {
     return { ...base, state: 'soon', tag: { text: 'soon', alert: false }, details: ['Slot reserved. Usage for this service is not available yet.'] }
   }
   if (!loaded) return { ...base, state: 'waiting', tag: { text: 'waiting', alert: false } }
+  if (!snaps.length && def.connected) return asConnected(connectedReason())
   if (!snaps.length) {
     return { ...base, state: 'unlinked', tag: { text: 'not linked', alert: false }, help: def.linkHelp || ['No login for this service was found by Reset Watch.'] }
   }
@@ -774,8 +885,13 @@ function serviceFromSnapshots(def, snaps, loaded) {
   const signedOut = snaps.every(s => s.auth_state === 'sign_in' || s.auth_state === 'expired')
   const limited = snaps.some(s => s.quota_state === 'limited')
   const seen = snaps.map(s => s.observed_at).filter(at => Number.isFinite(at) && at > 0)
+  // Model-only limits, each on its own line (the main window is never repeated).
+  const subs = windows
+    .filter(w => w !== mainWindow && hasNumber(w) && isScopedWindow(w))
+    .map(w => ({ name: windowScope(w), left: w.left, resetAt: w.resetAt }))
   const svc = {
     ...base,
+    subs,
     windows,
     plan,
     banked: snaps.reduce((n, s) => Math.max(n, s.banked || 0), 0),
@@ -792,6 +908,12 @@ function serviceFromSnapshots(def, snaps, loaded) {
     if (errors.length) {
       return { ...svc, state: 'error', tag: { text: 'error', alert: false }, help: def.linkHelp || [] }
     }
+    // A connected service with no numeric window is "usage unavailable" unless
+    // the reading carries details to show (an OpenRouter balance). A plan name or
+    // a reset time alone does not say why the numbers are missing; both are kept.
+    if (def.connected && !snaps.some(s => s.has_details)) {
+      return { ...asConnected(connectedReason()), plan, windows, observedAt: svc.observedAt, stale: svc.stale }
+    }
     return { ...svc, state: 'nodata', tag: { text: plan || 'no numbers', alert: false } }
   }
   // The exact value picks the window and the color; only the drawn number is rounded.
@@ -801,6 +923,7 @@ function serviceFromSnapshots(def, snaps, loaded) {
   return {
     ...svc,
     left,
+    mainScope: windowScope(mainWindow),
     health: limited ? 'bad' : health(left),
     win,
     resetAt: mainWindow.resetAt,
@@ -813,10 +936,10 @@ function serviceFromSnapshots(def, snaps, loaded) {
 // What the status bar could show: main services that are not hidden on the
 // page (with numbers, or not linked yet and shown as a dash), plus other
 // services that have numbers. This is the list under "In the status bar".
-function chipCandidates(snapshots, prefsRaw) {
+function chipCandidates(snapshots, prefsRaw, connected = null) {
   const prefs = normalizePrefs(prefsRaw)
-  const { services } = buildServices(snapshots, { ...prefs, showExtras: true })
-  return services.filter(s => s.state !== 'soon' && (s.left !== null || (s.main && s.state === 'unlinked')))
+  const { services } = buildServices(snapshots, { ...prefs, showExtras: true }, connected)
+  return services.filter(s => s.state !== 'soon' && (s.left !== null || s.state === 'connected' || (s.connected && s.state === 'nodata') || (s.main && s.state === 'unlinked')))
 }
 
 function chipShows(prefs, svc) {
@@ -826,14 +949,25 @@ function chipShows(prefs, svc) {
 // What the status bar does show. The chip follows the page: a main service
 // hidden on the page is not in the chip, and another service (Cursor,
 // OpenRouter, …) appears only after it is switched on for the status bar.
-function chipServices(snapshots, prefsRaw) {
+function chipServices(snapshots, prefsRaw, connected = null) {
   const prefs = normalizePrefs(prefsRaw)
-  return chipCandidates(snapshots, prefs).filter(s => chipShows(prefs, s))
+  return chipCandidates(snapshots, prefs, connected).filter(s => chipShows(prefs, s))
 }
 
-function buildServices(snapshots, prefsRaw) {
+// Service keys a main card covers (probe keys plus Hermes-only aliases).
+function mainKeys(def) {
+  return [...def.probe, ...(def.hermes || [])]
+}
+
+// Every service the page can show, before show/hide: main cards in the saved
+// order, then other services. `connected` is the list Hermes reports as
+// connected (null when unknown); a connected service always gets a card, and
+// Reset Watch numbers win where present. Grok sorts first when it is shown.
+function allServices(snapshots, prefsRaw, connectedRaw) {
   const prefs = normalizePrefs(prefsRaw)
   const loaded = Array.isArray(snapshots)
+  const connected = normalizeConnected(connectedRaw) || []
+  const linked = new Map(connected.map(c => [c.slug, c.name]))
   const byKey = new Map()
   for (const snap of loaded ? snapshots : []) {
     const key = providerKey(snap && snap.provider)
@@ -842,23 +976,56 @@ function buildServices(snapshots, prefsRaw) {
     byKey.get(key).push(snap)
   }
   const claimed = new Set()
-  const services = []
+  const mains = []
   for (const id of prefs.order) {
     const def = PROVIDERS.find(p => p.id === id)
     if (!def) continue
+    const keys = mainKeys(def)
     const snaps = def.probe.flatMap(key => byKey.get(key) || [])
-    def.probe.forEach(key => claimed.add(key))
-    if (prefs.hidden.includes(id)) continue
-    services.push(serviceFromSnapshots({ ...def, main: true }, snaps, loaded))
+    keys.forEach(key => claimed.add(key))
+    const isConnected = keys.some(key => linked.has(key))
+    mains.push(serviceFromSnapshots({ ...def, main: true, connected: isConnected, key: def.probe[0] || keys[0] }, snaps, loaded))
   }
-  const extras = [...byKey.keys()].filter(key => !claimed.has(key)).sort()
-  if (prefs.showExtras) {
-    for (const key of extras) {
-      const def = { id: `x:${key}`, name: EXTRA_LABELS[key] || titleCase(key), logo: EXTRA_LOGOS[key] || '', probe: [key], main: false }
-      services.push(serviceFromSnapshots(def, byKey.get(key), loaded))
+  const extraKeys = [...new Set([...byKey.keys(), ...linked.keys()])].filter(key => !claimed.has(key)).sort()
+  const extras = extraKeys.map(key => {
+    const def = {
+      id: `x:${key}`,
+      name: EXTRA_LABELS[key] || linked.get(key) || titleCase(key),
+      logo: EXTRA_LOGOS[key] || '',
+      probe: [key],
+      key,
+      main: false,
+      connected: linked.has(key)
     }
-  }
-  return { services, extraCount: extras.length }
+    return serviceFromSnapshots(def, byKey.get(key) || [], loaded)
+  })
+  return { mains, extras, prefs }
+}
+
+// A service shows on the page unless it is switched off there. Main cards use
+// `hidden`; other services use `pageOff` when Hermes reports them connected
+// (shown by default) and the "Other services" switch otherwise (as before).
+function pageShows(prefs, svc) {
+  if (prefs.pageOff.includes(svc.id)) return false
+  if (svc.main) return !prefs.hidden.includes(svc.id)
+  return svc.state === 'connected' || svc.connected === true || prefs.showExtras
+}
+
+// Grok is the main service for many users: when it is present (numbers, or
+// connected in Hermes) it goes first, unless the user has set their own order.
+function grokFirst(list, prefs) {
+  if (prefs.order.join() !== MAIN_IDS.join()) return list
+  const at = list.findIndex(s => s.id === 'grok')
+  if (at <= 0 || !(list[at].left !== null || list[at].connected)) return list
+  return [list[at], ...list.slice(0, at), ...list.slice(at + 1)]
+}
+
+function buildServices(snapshots, prefsRaw, connected = null) {
+  const { mains, extras, prefs } = allServices(snapshots, prefsRaw, connected)
+  const services = grokFirst([...mains, ...extras].filter(s => pageShows(prefs, s)), prefs)
+  // "Other services" counts the ones the switch controls: not connected in Hermes.
+  const extraCount = extras.filter(s => !s.connected).length
+  return { services, extraCount, all: [...mains, ...extras] }
 }
 
 // Notes the probe sends about itself (provider "resetwatch"), e.g. a crash line.
@@ -1252,6 +1419,19 @@ const $prefs = makeAtom(normalizePrefs(null))
 const $none = makeAtom(null)
 const $cooldownUntil = makeAtom(0)
 let freshNext = false
+// Attempt times, not successful data times: failures consume the floor too.
+// Transient and owner-keyed; query data/error/freshness is untouched on a skip.
+const usageAttempts = new Map()
+
+function usageDue(scope, now = Date.now()) {
+  const last = usageAttempts.get(scopeId(scope))
+  return last === undefined || now - last >= REFRESH_FLOOR_MS
+}
+
+function usagePollDelay(scope, period, now = Date.now()) {
+  const last = usageAttempts.get(scopeId(scope))
+  return last === undefined ? period : Math.max(1, period - Math.max(0, now - last))
+}
 
 function stored(key, fallback) {
   try {
@@ -1353,7 +1533,91 @@ async function requesterFor(scope) {
   const mine = routes.filter(item => item && item.connectionId === scope.connectionId)
   const route = mine.find(item => item.profile === scope.profile) || mine.find(item => item.targetProfile === scope.profile)
   if (!route) throw noOwnerError()
-  return (method, params = {}) => host.requestProfile(route, method, params)
+  return (method, params = {}, timeoutMs) =>
+    timeoutMs ? host.requestProfile(route, method, params, timeoutMs) : host.requestProfile(route, method, params)
+}
+
+// ── the connected list ──
+// Asked from Hermes with `model.options` (the call the Desktop chat model
+// picker makes), through the same owner-routed requester as the probe. Only
+// service keys and display names are kept. `refresh` is never sent, but the
+// call still has side effects inside Hermes: it can read credentials, contact
+// provider and pricing endpoints, refresh credentials, write model caches and
+// save discovered models for the selected custom endpoint. So it is asked
+// only on Refresh/Retry, or automatically at most once a day per owner while
+// the Usage page is open (never from the chip's poll). The attempt time is
+// kept whether or not it worked, so a failure also waits a day. A failure
+// keeps the last good list, or none (the 1.2 page).
+const CONNECTED_RETRY_MS = 24 * 60 * MINUTE
+const CONNECTED_TIMEOUT_MS = 15 * 1000
+
+function connectedCacheKey(scope) {
+  return `connected:${scopeId(scope)}`
+}
+
+function connectedTriedKey(scope) {
+  return `connected-tried:${scopeId(scope)}`
+}
+
+function lastConnectedAttempt(scope) {
+  const at = Number(stored(connectedTriedKey(scope), 0))
+  return Number.isFinite(at) && at > 0 ? at : 0
+}
+
+// May this check ask Hermes? Refresh/Retry (`fresh`) always may; otherwise
+// only the Usage page (`auto`), a day after the last attempt.
+function connectedDue(scope, opts = {}) {
+  if (opts.fresh) return true
+  if (!opts.auto) return false
+  const last = lastConnectedAttempt(scope)
+  if (!last) return true
+  const now = opts.now || Date.now()
+  return now - last >= CONNECTED_RETRY_MS
+}
+
+function readConnected(scope) {
+  const target = scope || readScope()
+  if (!target || target.unresolved || !target.connectionId || !target.profile) return null
+  const raw = stored(connectedCacheKey(target), null)
+  if (!raw || typeof raw !== 'object') return null
+  const list = normalizeConnected(raw.list)
+  const at = Number(raw.at)
+  return list && Number.isFinite(at) && at > 0 ? { list, at } : null
+}
+
+async function fetchConnected(request, opts = {}) {
+  try {
+    const params = { explicit_only: true }
+    if (opts.sessionId) params.session_id = opts.sessionId
+    const payload = await request('model.options', params, CONNECTED_TIMEOUT_MS)
+    return parseConnected(payload)
+  } catch {
+    return null
+  }
+}
+
+// Asks Hermes (when due) without saving anything. Returns the list to show
+// (new, else the last good one) and a `commit` that stores the attempt time
+// and any new list. The caller runs `commit` only after checking the answer
+// still belongs to the same owner.
+async function loadConnected(request, scope, opts = {}) {
+  const now = opts.now || Date.now()
+  const cached = readConnected(scope)
+  if (!connectedDue(scope, { ...opts, now })) return { list: cached ? cached.list : null, commit: null }
+  const list = await fetchConnected(request, opts)
+  const commit = () => {
+    remember(connectedTriedKey(scope), now)
+    if (list) remember(connectedCacheKey(scope), { list, at: now })
+  }
+  return { list: list || (cached ? cached.list : null), commit }
+}
+
+// The list to show, saved straight away (no owner guard; fetchUsage uses
+// loadConnected instead).
+async function connectedFor(request, scope, opts = {}) {
+  const { list, commit } = await loadConnected(request, scope, opts)
+  if (commit && opts.save !== false) commit()
+  return list
 }
 
 function readSessionId() {
@@ -1404,6 +1668,7 @@ async function fetchUsage(deps = {}) {
   freshNext = false
   if (!scope || scope.unresolved || !scope.connectionId || !scope.profile) throw noOwnerError()
   if (!sessionId) throw Object.assign(new Error('Open a chat to refresh'), { kind: 'no-session' })
+  usageAttempts.set(scopeId(scope), (deps.now || Date.now)())
   let request = deps.request
   if (!request) {
     try {
@@ -1424,8 +1689,22 @@ async function fetchUsage(deps = {}) {
   const snapshots = mergeRun(slimSnapshots(result.snapshots), previous ? previous.snapshots : [], now, result.incomplete)
   const live = snapshots.filter(snap => !snap.stale)
   const data = { snapshots, checkedAt: probeObservedAt(live, now), fetchedAt: now }
-  if (deps.save !== false && !scope.unresolved) remember(cacheKey(scope), data)
-  return data
+  const connected = await loadConnected(request, scope, { sessionId, fresh, auto: deps.auto === true, now })
+  // Same guard again after model.options: if the owner changed, save nothing.
+  if (scopeId(readScope()) !== scopeId(scope) || activationEpoch() !== epoch) {
+    throw Object.assign(new Error('The Hermes profile changed during the check'), { kind: 'superseded' })
+  }
+  if (deps.save !== false && !scope.unresolved) {
+    remember(cacheKey(scope), data)
+    if (connected.commit) connected.commit()
+  }
+  return connected.list ? { ...data, connected: connected.list } : data
+}
+
+function withConnected(cached, scope) {
+  if (!cached) return cached
+  const known = readConnected(scope)
+  return known ? { ...cached, connected: known.list } : cached
 }
 
 function useAtomValue(store) {
@@ -1433,6 +1712,9 @@ function useAtomValue(store) {
 }
 
 function useUsage(mode) {
+  // Re-arm React Query's interval after the attempt floor expires. This clock
+  // makes no requests; React Query still owns polling and concurrent dedupe.
+  useNow(REFRESH_FLOOR_MS)
   const state = host.state || {}
   const gateway = useAtomValue(state.gateway || $none)
   const focused = useAtomValue(state.focusedSessionId || $none)
@@ -1451,20 +1733,30 @@ function useUsage(mode) {
     ? useQuery({
         // Keyed by owner, so one profile never shows another profile's numbers.
         queryKey: queryKeyFor(scope),
-        queryFn: () => fetchUsage({ scope, sessionId }),
-        initialData: () => readCache(scope) || undefined,
+        // Only the Usage page may ask Hermes for the connected list on its own.
+        queryFn: () => fetchUsage({ scope, sessionId, auto: mode === 'page' }),
+        initialData: () => withConnected(readCache(scope), scope) || undefined,
         initialDataUpdatedAt: () => {
           const cached = readCache(scope)
           return cached ? cached.fetchedAt : undefined
         },
-        enabled: !offline && Boolean(sessionId) && !scope.unresolved,
-        staleTime: mode === 'page' ? REFRESH_FLOOR_MS : CHIP_POLL_MS,
-        refetchInterval: mode === 'page' ? PAGE_POLL_MS : CHIP_POLL_MS,
+        // Evaluated by Query before automatic loads/focus/reconnect and when
+        // scheduling polls. Manual refetch intentionally bypasses `enabled`.
+        enabled: () => !offline && Boolean(sessionId) && !scope.unresolved && usageDue(scope),
+        // The chip also refetches on window focus, but only once its data is
+        // older than CHIP_FOCUS_STALE_MS (never under the one-minute floor).
+        staleTime: mode === 'page' ? REFRESH_FLOOR_MS : Math.max(REFRESH_FLOOR_MS, CHIP_FOCUS_STALE_MS),
+        // Retain the five-minute due time when the eligibility clock re-arms
+        // a timer suppressed during the floor (including fast failures).
+        refetchInterval: () => usagePollDelay(scope, mode === 'page' ? PAGE_POLL_MS : CHIP_POLL_MS),
         refetchIntervalInBackground: false,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: q => {
+          const at = q.state.data ? q.state.data.checkedAt : q.state.dataUpdatedAt
+          return mode !== 'page' && usageDue(scope) && (!at || Date.now() - at >= CHIP_FOCUS_STALE_MS)
+        },
         retry: false
       })
-    : { data: readCache(scope) || undefined, error: null, isFetching: false, refetch: () => {} }
+    : { data: withConnected(readCache(scope), scope) || undefined, error: null, isFetching: false, refetch: () => {} }
   return { query, gateway, sessionId, supported, offline, scope, noOwner: Boolean(scope.unresolved) }
 }
 
@@ -1488,11 +1780,11 @@ const BASE_CSS = `
 .qp-h-good{--qp-h:var(--qp-good)}.qp-h-mid{--qp-h:var(--qp-mid)}.qp-h-bad{--qp-h:var(--qp-bad)}.qp-h-none{--qp-h:var(--qp-mut)}
 .qp-ico{width:18px;height:18px;display:inline-flex;flex:none;color:var(--qp-fg)}.qp-ico svg{width:100%;height:100%;display:block}
 .qp-ico.qp-letter{align-items:center;justify-content:center;font:600 11px var(--qp-sans);color:var(--qp-mut)}
-.qp-chip{display:inline-flex;gap:12px;align-items:center;height:100%;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--qp-mut);font:inherit;font-size:0.6875rem;font-variant-numeric:tabular-nums;cursor:pointer}
+.qp-chip{display:inline-flex;gap:16px;align-items:center;height:100%;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--qp-mut);font:inherit;font-size:0.6875rem;font-variant-numeric:tabular-nums;cursor:pointer}
 .qp-chip:hover{background:color-mix(in srgb,var(--qp-fg) 8%,transparent);color:var(--qp-fg)}
 .qp-ci{display:inline-flex;gap:5px;align-items:center}.qp-ci .qp-ico{width:12px;height:12px}
 .qp-ci.qp-h-bad .qp-pct{color:var(--qp-bad)}.qp-ci.qp-h-mid .qp-pct{color:var(--qp-mid)}
-.qp-chip.qp-old{opacity:.6}.qp-warn{color:var(--qp-mid)}
+.qp-chip.qp-old>:not(.qp-tipc){opacity:.6}.qp-warn{color:var(--qp-mid)}
 .qp-bat{position:relative;display:inline-flex;gap:1px;width:24px;height:11px;padding:1.5px;border:1.5px solid color-mix(in srgb,var(--qp-fg) 38%,transparent);border-radius:3px;box-sizing:border-box;margin-right:2px}
 .qp-bat::after{content:"";position:absolute;right:-4px;top:2.5px;width:2px;height:3px;border-radius:0 1px 1px 0;background:color-mix(in srgb,var(--qp-fg) 38%,transparent)}
 .qp-bat i{flex:1;border-radius:.5px;background:transparent}.qp-bat i.qp-l{background:var(--qp-h)}
@@ -1504,6 +1796,24 @@ const BASE_CSS = `
 @keyframes qp-pctin{from{opacity:.3;transform:translateY(2px)}to{opacity:1;transform:none}}
 .qp-pct{display:inline-block;animation:qp-pctin .45s cubic-bezier(.2,.8,.2,1)}
 @media (prefers-reduced-motion:reduce){.qp-chip .qp-bat i,.qp-pct{animation:none!important}}
+.qp-mono>.qp-ico{color:var(--qp-fg)}.qp-mono>.qp-ico path{fill:currentColor}
+.qp-csub{display:inline-flex;gap:5px;align-items:center;margin-left:3px}
+.qp-ci .qp-csub .qp-pct{color:var(--qp-h)}.qp-ci .qp-csub.qp-h-good .qp-pct{color:var(--qp-fg)}
+.qp-tipc{position:fixed;left:-9999px;top:0;z-index:2147483000;display:flex;flex-direction:column;gap:7px;width:max-content;min-width:min(260px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);box-sizing:border-box;overflow:auto;padding:10px 12px 9px;
+border:1px solid var(--qp-bd);border-radius:10px;background:var(--ui-bg-elevated,var(--ui-bg-secondary,Canvas));box-shadow:var(--shadow-md,0 10px 30px color-mix(in srgb,black 45%,transparent));
+font-family:var(--qp-mono);font-size:11.5px;color:var(--qp-fg);text-align:left;white-space:nowrap;pointer-events:none;
+opacity:0;visibility:hidden;transform:translateY(4px);transition:opacity .14s ease,transform .14s ease,visibility 0s linear .14s}
+.qp-tipc.qp-tipc-on{opacity:1;visibility:visible;transform:none;pointer-events:auto;transition:opacity .14s ease,transform .14s ease,visibility 0s}
+.qp-tipc>*{flex-shrink:0}
+.qp-tipc-h{display:flex;justify-content:space-between;gap:16px;padding-bottom:6px;border-bottom:1px solid var(--qp-bd);font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--qp-mut)}
+.qp-tipc-f{text-transform:none;letter-spacing:0}
+.qp-tipc-l{display:grid;grid-template-columns:14px minmax(0,1fr) 40px 52px;gap:8px;align-items:center}
+.qp-tipc-l .qp-ico{width:13px;height:13px}.qp-tipc-n{overflow:hidden;text-overflow:ellipsis}
+.qp-tipc-p{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;color:var(--qp-h)}.qp-tipc-l.qp-h-good .qp-tipc-p{color:var(--qp-fg)}
+.qp-tipc-r{text-align:right;color:var(--qp-mut);font-variant-numeric:tabular-nums}
+.qp-tipc-t{color:var(--qp-mid);white-space:normal;max-width:300px}
+.qp-tipc-k{padding-top:6px;border-top:1px solid var(--qp-bd);font-size:10px;color:var(--qp-mut)}
+@media (prefers-reduced-motion:reduce){.qp-tipc,.qp-tipc.qp-tipc-on{transition:none;transform:none}}
 `
 
 const PAGE_CSS = `
@@ -1557,16 +1867,27 @@ const PAGE_CSS = `
 .qp-nm{font-size:13px;display:flex;flex-direction:column;gap:5px;align-items:flex-start;min-width:0}.qp-nm .qp-st{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .qp-row .qp-num{font-size:46px}
 .qp-row .qp-grid{grid-template-columns:repeat(25,1fr)}
+.qp-subs{grid-column:2/-1;display:flex;flex-direction:column;gap:6px;border-top:1px solid color-mix(in srgb,var(--qp-bd) 80%,transparent);padding-top:10px}
+.qp-sub{display:grid;grid-template-columns:minmax(120px,1fr) 104px minmax(220px,2.3fr) 150px;gap:16px;align-items:center}
+.qp-sn{display:flex;align-items:center;gap:8px;min-width:0}.qp-snm{font-size:13px;font-weight:600;color:var(--qp-fg)}
+.qp-sp{display:flex;align-items:baseline;justify-content:flex-end;gap:1px;color:var(--qp-h);font-variant-numeric:tabular-nums}
+.qp-spn{font-size:20px;font-weight:600;line-height:1}.qp-spu{font-size:12px;opacity:.8}
+.qp-sub .qp-grid,.qp-hero .qp-sub .qp-grid{grid-template-columns:repeat(50,1fr);gap:2px}.qp-sub .qp-grid i{border-radius:1.5px}
+.qp-sub.qp-h-good .qp-sp{color:var(--qp-fg)}
+.qp-hero .qp-subs{grid-column:1/-1}.qp-hero .qp-sub{grid-template-columns:auto auto minmax(0,1fr);row-gap:6px;gap:12px}.qp-hero .qp-sub .qp-sn{grid-column:1;grid-row:1}.qp-hero .qp-sub .qp-sp{grid-column:2;grid-row:1;justify-content:flex-start}.qp-hero .qp-sub .qp-sw{grid-column:3;grid-row:1;text-align:right}.qp-hero .qp-sub .qp-gw{grid-column:1/-1;grid-row:2;width:100%}.qp-hero .qp-sub .qp-grid{gap:3px}
+@container (max-width:760px){.qp-sub{grid-template-columns:minmax(128px,1fr) 78px minmax(140px,1.6fr) 120px;gap:12px}.qp-spn{font-size:22px}}
+@container (max-width:620px){.qp-sub{grid-template-columns:100px 60px minmax(0,1fr) 104px;gap:10px}.qp-spn{font-size:18px}}
+@container (max-width:459px){.qp-sub{grid-template-columns:1fr 60px}.qp-sub .qp-gw,.qp-sub .qp-sw{grid-column:1/-1}}
 .qp-more{grid-column:2/-1;font-size:11px;color:var(--qp-mut);line-height:1.6;border-top:1px dashed var(--qp-bd);padding-top:8px;overflow-wrap:anywhere}
 .qp-more div+div{margin-top:2px}.qp-more .qp-wl{color:var(--qp-fg)}.qp-more .qp-err{color:var(--qp-bad)}
 .qp-cd{font-size:15px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .qp-when{font-size:10px;color:var(--qp-mut);margin-top:2px;white-space:nowrap}
 .qp-dim{opacity:.4}
-.qp-hero{display:grid;grid-template-columns:minmax(0,1fr) 170px;gap:20px;align-items:center;padding:18px 20px}
-.qp-hl{display:flex;flex-direction:column;gap:12px;min-width:0;align-items:flex-start}
+.qp-hero{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:center;padding:18px 20px}
+.qp-hl{display:flex;flex-direction:column;gap:12px;min-width:0;align-items:flex-start}.qp-hero .qp-hl{flex-direction:row;align-items:center;gap:24px}.qp-hero .qp-hl .qp-hd{flex:1;min-width:0}.qp-hero .qp-hl .qp-cdw{text-align:right;min-width:150px}
 .qp-hd{display:flex;gap:10px;align-items:center}
 .qp-hero .qp-num{font-size:64px}
-.qp-hero .qp-grid{grid-template-columns:repeat(10,1fr)}.qp-hero .qp-gw{width:170px;max-width:100%}
+.qp-hero .qp-grid{grid-template-columns:repeat(50,1fr);gap:3px}.qp-hero .qp-gw{width:100%}
 .qp-hero .qp-more{grid-column:1/-1}
 .qp-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px}
 .qp-tc{display:flex;gap:10px;align-items:center;padding:10px 12px;cursor:pointer;font:inherit;color:inherit;text-align:left}
@@ -1587,7 +1908,7 @@ const PAGE_CSS = `
 @container (max-width:760px){.qp-row{grid-template-columns:40px minmax(128px,1fr) 78px minmax(140px,1.6fr) 120px;gap:12px;padding:12px 14px}.qp-row .qp-nm{font-size:12.5px}.qp-row .qp-num{font-size:36px}.qp-row .qp-cd{font-size:13px}.qp-row .qp-st{letter-spacing:.06em;padding:2px 5px}}
 @container (max-width:620px){.qp-row{grid-template-columns:34px 100px 60px minmax(0,1fr) 104px;gap:10px;padding:10px 12px}.qp-row .qp-grid{gap:2px}.qp-row .qp-nm{min-width:0;overflow:hidden}.qp-row .qp-nm .qp-st{max-width:100%;overflow:hidden;text-overflow:ellipsis}.qp-row .qp-when{white-space:normal}.qp-row .qp-tile{width:34px;height:34px;border-radius:9px}.qp-row .qp-nm{font-size:12px;white-space:normal;gap:4px}.qp-row .qp-num{font-size:30px}.qp-row .qp-cd{font-size:12px}.qp-row .qp-when{font-size:9px}.qp-row .qp-cdw .qp-lbl{font-size:9px}.qp-row .qp-st{font-size:8.5px;letter-spacing:.04em;padding:1px 4px}}
 @container (max-width:459px){.qp-row{grid-template-columns:34px 1fr 72px}.qp-row .qp-gw,.qp-row .qp-cdw,.qp-more{grid-column:1/-1}.qp-row .qp-num{font-size:34px}}
-@container (max-width:487px){.qp-hero{grid-template-columns:1fr}}
+@container (max-width:487px){.qp-hero{grid-template-columns:1fr}.qp-hero .qp-hl{flex-wrap:wrap}.qp-hero .qp-grid{grid-template-columns:repeat(25,1fr)}}
 @media (prefers-reduced-motion:reduce){.qp-root,.qp-root *{animation:none!important;transition:none!important}}
 `
 
@@ -1679,7 +2000,7 @@ function BigNumber({ value, first = true }) {
 function usageLabel(svc) {
   const left = displayPercent(svc.left)
   if (left === null) {
-    return svc.state === 'soon' ? 'coming soon' : svc.state === 'unlinked' ? 'not linked' : svc.state === 'limited' ? 'limit reached' : 'no usage numbers'
+    return svc.state === 'soon' ? 'coming soon' : svc.state === 'unlinked' ? 'not linked' : svc.state === 'limited' ? 'limit reached' : svc.state === 'connected' ? 'connected, no usage numbers' : 'no usage numbers'
   }
   return `${100 - left}% used · ${left}% left${svc.stale ? ' (out of date)' : ''}`
 }
@@ -1759,6 +2080,7 @@ function ResetBlock({ svc }) {
   const text =
     svc.state === 'soon' ? 'coming soon'
     : svc.state === 'unlinked' ? 'link to track'
+    : svc.state === 'connected' ? (CONNECTED_REASONS[svc.reason] || CONNECTED_REASONS.unavailable).short
     : svc.state === 'waiting' ? 'waiting for data'
     : svc.state === 'error' ? 'could not read usage'
     : svc.state === 'limited' ? 'limit reached'
@@ -1789,13 +2111,59 @@ function Details({ svc }) {
   return jsx('div', { className: 'qp-more', children: lines })
 }
 
+// ── Model limits (Fable, Opus …) ──
+// Each sits under the main number: name, a status tag, its own smaller
+// number, ONE row of 50 squares (same look as the main grid, and with the
+// same gap the pairs line up with the main grid's columns), and when it
+// comes back.
+const SUB_SQUARES = 50
+
+function sameTime(a, b) {
+  const x = Date.parse(a || '')
+  const y = Date.parse(b || '')
+  return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) <= 60000
+}
+
+function subTag(left) {
+  if (displayPercent(left) === 0) return 'used up'
+  const h = health(left)
+  return h === 'bad' ? 'low' : h === 'mid' ? 'getting low' : 'model limit'
+}
+
+function subWhen(sub, svc) {
+  if (!sub.resetAt || !Number.isFinite(Date.parse(sub.resetAt))) return ''
+  return sameTime(sub.resetAt, svc.resetAt) ? 'resets with the week' : `back ${fmtWhen(sub.resetAt)}`
+}
+
+// Read-out of the model limits, for the card's aria-label.
+function subsLabel(svc) {
+  return (svc.subs || []).map(sub => ` ${sub.name}: ${displayPercent(sub.left)}% left, ${[subTag(sub.left), subWhen(sub, svc)].filter(Boolean).join(', ')}.`).join('')
+}
+
+function SubLimit({ svc, sub }) {
+  return jsxs('div', {
+    className: cx('qp-sub', `qp-h-${health(sub.left)}`),
+    children: [
+      jsxs('div', { className: 'qp-sn', children: [jsx('span', { className: 'qp-snm', children: sub.name }), jsx('span', { className: 'qp-st qp-hs', children: subTag(sub.left) })] }),
+      jsxs('div', { className: 'qp-sp', children: [jsx('span', { className: 'qp-spn', children: String(displayPercent(sub.left)) }), jsx('span', { className: 'qp-spu', children: '%' })] }),
+      jsx(SquareGrid, { cols: SUB_SQUARES, rows: 1, svc: { left: sub.left, state: 'ok', stale: false } }),
+      jsx('div', { className: 'qp-when qp-sw', children: subWhen(sub, svc) })
+    ]
+  })
+}
+
+function SubLimits({ svc }) {
+  if (!svc.subs || !svc.subs.length) return null
+  return jsx('div', { className: 'qp-subs', children: svc.subs.map((sub, i) => jsx(SubLimit, { svc, sub }, `${sub.name}:${i}`)) })
+}
+
 function StripRow({ svc, open, onToggle }) {
   return jsxs('div', {
     className: cx('qp-card qp-row', `qp-h-${svc.health}`, open && 'qp-open'),
     role: 'button',
     tabIndex: 0,
     'aria-expanded': open,
-    'aria-label': `${svc.name}: ${usageLabel(svc)}. ${svc.tag.text}`,
+    'aria-label': `${svc.name}: ${usageLabel(svc)}. ${svc.tag.text}${subsLabel(svc)}`,
     'data-qp-row': svc.id,
     onClick: onToggle,
     children: [
@@ -1804,6 +2172,7 @@ function StripRow({ svc, open, onToggle }) {
       jsx(BigNumber, { value: displayPercent(svc.left) }),
       jsx(SquareGrid, { cols: 25, rows: 4, svc }),
       jsx(ResetBlock, { svc }),
+      jsx(SubLimits, { svc }),
       open ? jsx(Details, { svc }) : null
     ]
   })
@@ -1819,7 +2188,7 @@ function FocusView({ services, heroId, onPick }) {
         role: 'button',
         tabIndex: 0,
         'aria-expanded': open,
-        'aria-label': `${hero.name}: ${usageLabel(hero)}. ${hero.tag.text}`,
+        'aria-label': `${hero.name}: ${usageLabel(hero)}. ${hero.tag.text}${subsLabel(hero)}`,
         'data-qp-row': `hero:${hero.id}`,
         style: { cursor: 'pointer' },
         onClick: () => setOpen(v => !v),
@@ -1838,7 +2207,8 @@ function FocusView({ services, heroId, onPick }) {
               jsx(ResetBlock, { svc: hero })
             ]
           }),
-          jsx(SquareGrid, { cols: 10, rows: 10, svc: hero }),
+          jsx(SquareGrid, { cols: 50, rows: 4, svc: hero }),
+          jsx(SubLimits, { svc: hero }),
           open ? jsx(Details, { svc: hero }) : null
         ]
       }, hero.id),
@@ -1900,7 +2270,35 @@ function RetryButton({ query, disabled }) {
   })
 }
 
-function SettingsBody({ prefs, extraCount, chipChoices = [] }) {
+// Other services Hermes reports as connected: shown on the page by default,
+// each with its own switch (stored in `pageOff`, like the chip's prefs).
+function ConnectedRows({ prefs, others }) {
+  if (!others.length) return []
+  return [
+    jsx('div', { className: 'qp-sep' }, 'cs'),
+    jsx('div', { className: 'qp-lbl', children: 'Connected in Hermes' }, 'cl'),
+    ...others.map(s => {
+      const shown = !prefs.pageOff.includes(s.id)
+      return jsxs('div', {
+        className: 'qp-pr',
+        children: [
+          jsx(Logo, { name: s.logo, label: s.name }),
+          jsx('span', { className: cx('qp-pn', !shown && 'qp-dim'), children: s.name }),
+          jsx(Toggle, {
+            checked: shown,
+            label: `Show ${s.name}`,
+            onChange: on => {
+              const off = $prefs.get().pageOff.filter(x => x !== s.id)
+              setPrefs({ pageOff: on ? off : [...off, s.id] })
+            }
+          })
+        ]
+      }, `p-${s.id}`)
+    })
+  ]
+}
+
+function SettingsBody({ prefs, extraCount, chipChoices = [], others = [] }) {
   const rows = prefs.order.map((id, index) => {
     const def = PROVIDERS.find(p => p.id === id)
     const shown = !prefs.hidden.includes(id)
@@ -1927,6 +2325,7 @@ function SettingsBody({ prefs, extraCount, chipChoices = [] }) {
     children: [
       jsx('div', { className: 'qp-lbl', children: 'Services' }),
       ...rows,
+      ...ConnectedRows({ prefs, others }),
       jsx('div', { className: 'qp-sep' }),
       jsxs('div', {
         className: 'qp-pr',
@@ -1970,7 +2369,7 @@ function SettingsBody({ prefs, extraCount, chipChoices = [] }) {
   })
 }
 
-function SettingsButton({ prefs, extraCount, chipChoices }) {
+function SettingsButton({ prefs, extraCount, chipChoices, others }) {
   const [open, setOpen] = useState(false)
   if (Popover && PopoverTrigger && PopoverContent) {
     return jsxs(Popover, {
@@ -1985,7 +2384,7 @@ function SettingsButton({ prefs, extraCount, chipChoices }) {
             ? jsx(Button, { variant: 'outline', size: 'xs', 'aria-label': 'Settings', children: 'Settings' })
             : jsx('button', { type: 'button', className: 'qp-btn', 'aria-label': 'Settings', children: 'Settings' })
         }),
-        jsx(PopoverContent, { align: 'end', sideOffset: 6, 'aria-label': 'Usage settings', style: { width: 290, padding: 14 }, children: jsx(SettingsBody, { prefs, extraCount, chipChoices }) })
+        jsx(PopoverContent, { align: 'end', sideOffset: 6, 'aria-label': 'Usage settings', style: { width: 290, padding: 14 }, children: jsx(SettingsBody, { prefs, extraCount, chipChoices, others }) })
       ]
     })
   }
@@ -1995,7 +2394,7 @@ function SettingsButton({ prefs, extraCount, chipChoices }) {
     className: 'qp-float',
     children: [
       jsx(ActionButton, { title: 'Settings', 'aria-expanded': open, onClick: () => setOpen(v => !v), children: 'Settings' }),
-      open ? jsx('div', { className: 'qp-card qp-floatp', role: 'group', 'aria-label': 'Usage settings', children: jsx(SettingsBody, { prefs, extraCount, chipChoices }) }) : null
+      open ? jsx('div', { className: 'qp-card qp-floatp', role: 'group', 'aria-label': 'Usage settings', children: jsx(SettingsBody, { prefs, extraCount, chipChoices, others }) }) : null
     ]
   })
 }
@@ -2035,8 +2434,10 @@ function UsagePage() {
   const { query, gateway, sessionId, supported, offline, noOwner } = useUsage('page')
   const data = query.data || null
   const snapshots = data ? data.snapshots : null
-  const { services, extraCount } = useMemo(() => buildServices(snapshots, prefs), [snapshots, prefs])
-  const chipChoices = useMemo(() => chipCandidates(snapshots, prefs), [snapshots, prefs])
+  const connected = data ? data.connected || null : null
+  const { services, extraCount, all } = useMemo(() => buildServices(snapshots, prefs, connected), [snapshots, prefs, connected])
+  const chipChoices = useMemo(() => chipCandidates(snapshots, prefs, connected), [snapshots, prefs, connected])
+  const others = useMemo(() => all.filter(s => !s.main && s.connected), [all])
   const [openRows, setOpenRows] = useState({})
   const rootRef = useRef(null)
 
@@ -2123,7 +2524,7 @@ function UsagePage() {
             children: [
               jsx(Freshness, { checkedAt: data ? data.checkedAt : NaN, fetching: Boolean(query.isFetching) }),
               jsx(RefreshButton, { query, disabled: offline || !sessionId || !supported }),
-              jsx(SettingsButton, { prefs, extraCount, chipChoices })
+              jsx(SettingsButton, { prefs, extraCount, chipChoices, others })
             ]
           })
         ]
@@ -2159,8 +2560,117 @@ function UsagePage() {
 
 // ───────────────────────────── status bar chip ─────────────────────────────
 
-// The chip's ten-minute query and its timer live in ChipBody, which is only
-// mounted while the chip is switched on. Chip off = no chip polling at all.
+// The chip's query (every five minutes, plus a refetch on window focus once
+// the numbers are over two minutes old) and its timers live in ChipBody, which
+// is only mounted while the chip is switched on. Chip off = no chip polling.
+
+// Short time-to-reset for the hover card: "42m", "5h 12m", "4d 7h".
+function fmtLeftShort(ms) {
+  const m = Math.round(ms / 60000)
+  if (m < 60) return `${Math.max(1, m)}m`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}h ${m % 60}m`
+  return `${Math.floor(h / 24)}d ${h % 24}h`
+}
+
+// Hover-card lines: one per service and one per model limit, in chip order.
+// A service with model limits draws its logo in one color (`mono`, "all
+// models"); each model limit keeps the logo's brand color (`brand`).
+function cardLines(services, now) {
+  const reset = at => {
+    const ms = at ? Date.parse(at) - now : NaN
+    return Number.isFinite(ms) && ms > 0 ? fmtLeftShort(ms) : ''
+  }
+  const lines = []
+  for (const s of services || []) {
+    const subs = s.subs || []
+    const known = s.left !== null && s.left !== undefined
+    lines.push({
+      key: s.id,
+      logo: s.logo,
+      label: s.name,
+      name: s.mainScope ? `${s.name} · ${s.mainScope}` : subs.length ? `${s.name} · all models` : s.name,
+      health: s.health,
+      pct: known ? `${displayPercent(s.left)}%` : '—',
+      reset: known ? reset(s.resetAt) : s.state === 'unlinked' ? 'sign in' : 'no data',
+      mono: !s.mainScope && subs.length > 0,
+      brand: Boolean(s.mainScope)
+    })
+    subs.forEach((sub, i) => {
+      lines.push({
+        key: `${s.id}:${sub.name}:${i}`,
+        logo: s.logo,
+        label: sub.name,
+        name: `${s.name} · ${sub.name}`,
+        health: health(sub.left),
+        pct: `${displayPercent(sub.left)}%`,
+        reset: reset(sub.resetAt),
+        mono: false,
+        brand: true
+      })
+    })
+  }
+  return lines
+}
+
+// The chip's accessible name reads every value the card shows.
+function chipLabel(lines, freshText, troubleText) {
+  const values = lines.map(l => (l.pct === '—' ? `${l.name} ${l.reset}` : `${l.name} ${l.pct} left${l.reset ? `, resets in ${l.reset}` : ''}`))
+  return ['Open Usage', values.join('; '), freshText, troubleText].filter(Boolean).join(' — ')
+}
+
+// Where the card goes: above the chip, right edges lined up, kept inside the
+// viewport. Fixed positioning, because the Hermes status bar clips its items
+// sideways (overflow-x: clip) and the plugin SDK offers no portal.
+const CARD_GAP = 8
+const CARD_MARGIN = 8
+
+function cardPosition(chip, cardWidth, cardHeight, viewWidth, viewHeight) {
+  // A chip scrolled out of view gets no card (it would cover something else).
+  if (chip.top >= viewHeight || chip.bottom <= 0) return null
+  const width = Math.min(cardWidth, Math.max(0, viewWidth - 2 * CARD_MARGIN))
+  const height = Math.min(cardHeight, Math.max(0, viewHeight - 2 * CARD_MARGIN))
+  const clamp = (value, max) => Math.max(CARD_MARGIN, Math.min(value, max))
+  const left = clamp(chip.right - width, viewWidth - width - CARD_MARGIN)
+  const above = chip.top - CARD_GAP - height
+  const top = clamp(above >= CARD_MARGIN ? above : chip.bottom + CARD_GAP, viewHeight - height - CARD_MARGIN)
+  return { left, top, width, height }
+}
+
+function ChipCard({ lines, freshText, troubleText, pos, cardRef }) {
+  return jsxs('span', {
+    ref: cardRef,
+    className: cx('qp-tipc', pos && 'qp-tipc-on'),
+    'aria-hidden': true,
+    style: pos ? { left: `${pos.left}px`, top: `${pos.top}px` } : undefined,
+    children: [
+      jsxs('span', { className: 'qp-tipc-h', children: [jsx('span', { children: 'Usage left' }), jsx('span', { className: 'qp-tipc-f', children: freshText })] }, 'head'),
+      ...lines.map(l =>
+        jsxs('span', {
+          className: cx('qp-tipc-l', `qp-h-${l.health}`, l.mono && 'qp-mono'),
+          children: [
+            jsx(Logo, { name: l.logo, label: l.label }),
+            jsx('span', { className: 'qp-tipc-n', children: l.name }),
+            jsx('span', { className: 'qp-tipc-p', children: l.pct }),
+            jsx('span', { className: 'qp-tipc-r', children: l.reset })
+          ]
+        }, l.key)
+      ),
+      troubleText ? jsx('span', { className: 'qp-tipc-t', children: troubleText }, 'trouble') : null,
+      jsx('span', { className: 'qp-tipc-k', children: 'Click to open Usage' }, 'hint')
+    ]
+  })
+}
+
+// The card opens on hover and on keyboard focus, not on a mouse click's focus.
+function keyboardFocus(el) {
+  try {
+    return el.matches(':focus-visible')
+  } catch {
+    return true
+  }
+}
+
 function StatusChip() {
   const prefs = useAtomValue($prefs)
   return prefs.chip ? jsx(ChipBody, { prefs }) : null
@@ -2169,33 +2679,89 @@ function StatusChip() {
 function ChipBody({ prefs }) {
   const { query, gateway, sessionId, supported, noOwner } = useUsage('chip')
   const now = useNow(60000)
+  const [pos, setPos] = useState(null)
+  const cardRef = useRef(null)
+  const chipRef = useRef(null)
   const data = query.data || null
-  const linked = chipServices(data ? data.snapshots : null, prefs)
+  const linked = chipServices(data ? data.snapshots : null, prefs, data ? data.connected || null : null)
   const f = freshness(data ? data.checkedAt : NaN, now)
   const notices = deriveNotices({ gateway, sessionId, error: query.error, hasData: Boolean(data), supported, noOwner })
   const trouble = notices.find(n => n.tone === 'error')
-  const title = ['Open Usage', f.known ? f.text : '', trouble ? trouble.text : f.stale ? 'These numbers are out of date.' : ''].filter(Boolean).join(' — ')
+  const troubleText = trouble ? trouble.text : f.stale ? 'These numbers are out of date.' : ''
+  const freshText = f.known ? f.text : ''
+  const lines = cardLines(linked, now)
+  const open = el => {
+    if (!el || !lines.length || typeof window === 'undefined' || typeof el.getBoundingClientRect !== 'function') return
+    chipRef.current = el
+    const box = cardRef.current && cardRef.current.getBoundingClientRect()
+    setPos(cardPosition(el.getBoundingClientRect(), box ? box.width : 280, box ? box.height : 160, window.innerWidth, window.innerHeight))
+  }
+  const close = () => setPos(null)
+  // Viewport resize/external scroll closes the card. Content can grow during
+  // a refresh while it is open, so remeasure and clamp that change in place.
+  const shown = Boolean(pos)
+  useEffect(() => {
+    if (!shown || typeof window === 'undefined') return undefined
+    const hide = event => {
+      // Internal card scrolling must not close an oversized list.
+      if (event.type === 'scroll' && cardRef.current && cardRef.current.contains(event.target)) return
+      setPos(null)
+    }
+    window.addEventListener('resize', hide)
+    window.addEventListener('scroll', hide, true)
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      const card = cardRef.current
+      const chip = chipRef.current
+      if (!card || !chip) return
+      const box = card.getBoundingClientRect()
+      const next = cardPosition(chip.getBoundingClientRect(), box.width, box.height, window.innerWidth, window.innerHeight)
+      setPos(prev => !prev || (next && prev.left === next.left && prev.top === next.top) ? prev : next)
+    }) : null
+    if (observer && cardRef.current) observer.observe(cardRef.current)
+    return () => {
+      if (observer) observer.disconnect()
+      window.removeEventListener('resize', hide)
+      window.removeEventListener('scroll', hide, true)
+    }
+  }, [shown])
   return jsxs('button', {
     type: 'button',
     className: cx('qp-chip', (f.stale || trouble) && 'qp-old', query.isFetching && 'qp-busy'),
-    title,
-    'aria-label': title,
+    'aria-label': chipLabel(lines, freshText, troubleText),
+    onMouseEnter: e => open(e.currentTarget),
+    onMouseLeave: close,
+    onFocus: e => {
+      if (keyboardFocus(e.currentTarget)) open(e.currentTarget)
+    },
+    onBlur: close,
     onClick: () => {
+      close()
       if (typeof sdk.haptic === 'function') sdk.haptic('tap')
       setPrefs({ view: 'focus' })
       if (typeof host.navigate === 'function') host.navigate(ROUTE)
     },
     children: [
-      jsx('style', { children: BASE_CSS }),
+      jsx('style', { children: BASE_CSS }, 'css'),
       ...(linked.length
         ? linked.map(s =>
             jsxs('span', {
-              className: cx('qp-ci', `qp-h-${s.health}`),
-              title: s.name,
-              children: [jsx(Logo, { name: s.logo, label: s.name }), jsx(Battery, { left: s.left }), jsx('span', { className: 'qp-pct', children: s.left === null ? '—' : `${displayPercent(s.left)}%` }, `p${s.left}`)]
+              className: cx('qp-ci', `qp-h-${s.health}`, !s.mainScope && s.subs.length > 0 && 'qp-mono'),
+              children: [
+                jsx(Logo, { name: s.logo, label: s.name }),
+                jsx(Battery, { left: s.left }),
+                jsx('span', { className: 'qp-pct', children: s.left === null ? '—' : `${displayPercent(s.left)}%` }, `p${s.left}`),
+                // Model limits: the logo in its brand color, a battery and a number. No name.
+                ...s.subs.map((sub, i) =>
+                  jsxs('span', {
+                    className: cx('qp-csub', `qp-h-${health(sub.left)}`),
+                    children: [jsx(Logo, { name: s.logo, label: sub.name }), jsx(Battery, { left: sub.left }), jsx('span', { className: 'qp-pct', children: `${displayPercent(sub.left)}%` }, `p${sub.left}`)]
+                  }, `sub:${sub.name}:${i}`)
+                )
+              ]
             }, s.id)
           )
         : [jsx('span', { children: 'usage —' }, 'none')]),
+      lines.length ? jsx(ChipCard, { lines, freshText, troubleText, pos, cardRef }, 'card') : null,
       trouble || f.stale ? jsx('span', { className: 'qp-warn', 'aria-hidden': true, children: '!' }, 'warn') : null
     ]
   })
@@ -2209,6 +2775,7 @@ const __plugin = {
   description: 'How much of each AI subscription is left, at a glance. Needs the Reset Watch plugin for its data.',
   version: VERSION,
   register(ctx) {
+    usageAttempts.clear()
     storage = ctx.storage || null
     $prefs.set(normalizePrefs(stored('prefs', null)))
     const open = () => {
@@ -2232,13 +2799,17 @@ const __plugin = {
 
 // Exposed for the unit tests and the visual harness only. The app ignores it.
 const __internals = {
-  PROVIDERS, PROBE_RELATIVE_PATHS, PROBE_SLICE, STALE_AFTER_MS, REFRESH_FLOOR_MS, PAGE_POLL_MS, CHIP_POLL_MS, LOGOS,
+  PROVIDERS, PROBE_RELATIVE_PATHS, PROBE_SLICE, STALE_AFTER_MS, REFRESH_FLOOR_MS, PAGE_POLL_MS, CHIP_POLL_MS, CHIP_FOCUS_STALE_MS, LOGOS,
+  isScopedWindow, cardLines, chipLabel, cardPosition, ChipCard, subTag, subWhen, sameTime,
   clampPercent, remainingFromUsed, health, healthLabel, fmtCountdown, fmtWhen, fmtAgo, freshness, providerKey,
   chipServices, chipCandidates, noticeKind, NOTICE_TEXT, Battery, SetupHint, SETUP_COMMAND, slimSnapshots, normalizePrefs, moveInOrder, mostConstraining, bankedResets, buildServices, probeNotes, deriveNotices,
   leftSquares, hermesHomeFromConfig, hermesHomeCandidates, shellSafe, quoteShell, safeHome, probePythonCandidates,
   probePathCandidates, buildProbeCommand, probeFailureKind, shellExec, pinnedPage, probeUsage, fetchUsage, normalizeCache,
   manualRefresh, setPrefs, displayPercent, errorCategory, mergeRun, cacheKey, scopeId, queryKeyFor, resolveScope, readScope,
-  readCache, requesterFor, probeCrash, incompleteProviders, useUsage, RetryButton, ChipBody, UsagePage, StatusChip, StripRow, FocusView, $prefs, $cooldownUntil
+  usageDue, usagePollDelay,
+  readCache, requesterFor, probeCrash, incompleteProviders, useUsage, RetryButton, ChipBody, UsagePage, StatusChip, StripRow, FocusView, $prefs, $cooldownUntil,
+  shortWindow, connectedKey, connectedReason, CONNECTED_REASONS, normalizeConnected, parseConnected, fetchConnected, connectedFor, readConnected,
+  connectedCacheKey, connectedTriedKey, loadConnected, connectedDue, pageShows, SettingsBody, CONNECTED_RETRY_MS
 }
 
 // Harness app: mock scenarios + controls. Runs after runtime.js and the plugin.
@@ -2279,9 +2850,42 @@ const __internals = {
   const err = (kind, message) => Object.assign(new Error(message), { kind })
 
   const SCENARIOS = [
+    // Today's real shape: Claude week 27% left, Fable week 8% left.
+    {
+      id: 'today',
+      label: 'Today (Claude + Fable)',
+      make: () => ({
+        data: {
+          snapshots: slimSnapshots([
+            { provider: 'anthropic', plan: 'Max', windows: [
+              { label: 'Current week', used_percent: 64, reset_at: iso(4 * DAY + 7 * HOUR + 12 * MIN) },
+              { label: 'Fable week', used_percent: 88.5, reset_at: iso(4 * DAY + 7 * HOUR + 12 * MIN) }
+            ], details: [] },
+            { provider: 'openai-codex', plan: 'Pro', windows: [{ label: 'Weekly', used_percent: 1, reset_at: iso(6 * DAY + 11 * HOUR) }], details: ['You have 2 resets banked'] }
+          ]),
+          checkedAt: Date.now() - 2 * MIN, fetchedAt: Date.now() - 2 * MIN,
+          connected: [{ slug: 'grok', name: 'xAI Grok' }, { slug: 'anthropic', name: 'Claude' }, { slug: 'openai-codex', name: 'Codex' }]
+        }
+      })
+    },
+    { id: 'todayf', label: 'Today, Focus', make: () => ({ prefs: { view: 'focus', hero: 'claude' }, data: SCENARIOS[0].make().data }) },
     { id: 'sample', label: 'Sample data (64 / 91)', make: () => ({ data: data() }) },
     { id: 'low', label: 'Getting low + low', make: () => ({ data: data({ claudeUsed: 68, codexUsed: 91, session: true }) }) },
     { id: 'extras', label: 'With other services', make: () => ({ data: data({ extras: true }), prefs: { showExtras: true } }) },
+    // 1.3: services connected in Hermes (sample names only). Grok and Nous have no numbers.
+    {
+      id: 'connected',
+      label: 'Connected in Hermes',
+      make: () => ({
+        data: {
+          ...data(),
+          connected: [
+            { slug: 'grok', name: 'xAI Grok' }, { slug: 'anthropic', name: 'Claude' }, { slug: 'openai-codex', name: 'Codex' },
+            { slug: 'nous', name: 'Nous Portal' }, { slug: 'openrouter', name: 'OpenRouter' }
+          ]
+        }
+      })
+    },
     { id: 'error', label: 'Refresh failed (old data kept)', make: () => ({ data: data({}, 40 * MIN), error: err('failed', 'probe exit 1: ValueError: boom') }) },
     {
       id: 'stale',
@@ -2371,7 +2975,21 @@ const __internals = {
 
   QP.mount(QP.jsx(StatusChip, {}), document.getElementById('chip'))
   QP.mount(QP.jsx(UsagePage, {}), document.getElementById('page'))
-  apply(SCENARIOS[0])
+  // "#today+card" opens the chip's hover card, for screenshots.
+  const [hashId, hashFlag] = location.hash.slice(1).split('+')
+  apply(SCENARIOS.find(s => s.id === hashId) || SCENARIOS[0])
+  // Headless Chrome resizes the viewport before capturing, which closes the
+  // card, so it is reopened after every resize.
+  if (hashFlag === 'card') {
+    const openCard = () => {
+      const chip = document.querySelector('#chip .qp-chip')
+      if (!chip) return
+      window.scrollTo(0, document.documentElement.scrollHeight)
+      setTimeout(() => chip.dispatchEvent(new MouseEvent('mouseenter')), 120)
+    }
+    setTimeout(openCard, 300)
+    window.addEventListener('resize', () => setTimeout(openCard, 50))
+  }
 })()
 
 }

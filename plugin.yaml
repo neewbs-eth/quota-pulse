@@ -1,5 +1,5 @@
 name: "quota-pulse"
-version: "1.2.1"
+version: "1.4.1"
 description: "See how much of each AI subscription you have left, with live reset countdowns, in Hermes Desktop. Uses the Reset Watch probe."
 author: "neewbs-eth"
 manifest_version: 1

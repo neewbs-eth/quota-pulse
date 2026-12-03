@@ -15,10 +15,22 @@ Status bar chip:
 
 ![Quota Pulse status bar chip](docs/screenshots/status-bar-chip.png)
 
-Version 1.2.1. Runs in the Hermes Desktop app on macOS; needs the
+Version 1.4.1. Runs in the Hermes Desktop app on macOS; needs the
 [Reset Watch](https://github.com/Adolanium/hermes-resetwatch) plugin for its data.
 
 The numbers and plans in these pictures and in the test files are examples.
+
+Model limits: a limit that covers one model only (for example Claude's
+"Fable week") shows as its own line under the service, with its own number
+and one row of squares. The main number is the tightest limit that covers all
+models. If only model limits have numbers, the tightest one becomes the main
+number and keeps its model name in the hover card. In the status bar, a general
+limit with model sub-limits uses a white service logo; model limits keep the
+brand color. Hover the chip (or Tab to it) for a
+small card with every value and its reset time. The chip checks every five
+minutes while it is shown, and again when the window comes back into focus
+if its numbers are over two minutes old. Automatic checks wait at least a minute
+between attempts, even when a check fails.
 
 ## Before you install: what a refresh does
 
@@ -45,8 +57,9 @@ it can find on each refresh; Quota Pulse cannot tell it to skip one.
   25 x 4 grid of squares, and "resets in" with the exact date. Click a row (or
   press Enter) to see every usage window and the plan. The row stays one line
   down to a page about 640px wide, then stacks.
-- Focus view: one service as a hero card with a 10 x 10 grid, the others as
-  tiles. Click a tile to swap. Your view and hero are remembered.
+- Focus view: one service as a hero card with a full-width 50 x 4 grid (25 columns
+  in a narrow pane), the others as tiles. Click a tile to swap. Your view and
+  hero are remembered.
 - Health at a glance: green at 40% or more left, yellow under 40% ("getting
   low"), red under 20% ("low"). The tag always says it in words too.
 - Status bar chip: logo, a five-cell pixel battery and the percent for each
@@ -71,18 +84,34 @@ it can find on each refresh; Quota Pulse cannot tell it to skip one.
   saved numbers, runs nothing, and says "Can't tell which Hermes profile this
   is — open a chat in it to refresh."
 
-Services in v1:
+Services:
 
 | Service | Source | Notes |
 | --- | --- | --- |
-| Claude | probe provider `anthropic` | |
+| Claude | probe provider `anthropic` | includes model weeks such as "Fable week" when Reset Watch reports them |
 | ChatGPT · Codex | probe provider `openai-codex` | shows banked resets |
-| Grok | probe provider `grok` | needs the Grok CLI login; shows "not linked" with steps until then |
+| Grok | probe provider `grok` | listed first when connected; numbers need the Grok CLI login (`grok login`) |
 | Gemini | none yet | "soon" placeholder |
 
-Anything else the probe returns (Cursor, Copilot, OpenRouter and so on) is
-hidden on the page until you turn on "Other services" in Settings. The probe
-collects them either way.
+### Every connected service, even without numbers
+
+Quota Pulse also asks Hermes which providers you are signed in to (the
+`model.options` list the chat model picker uses) and gives each one a card.
+That request is not side-effect free: Hermes may contact providers, refresh
+credentials and write its model caches, just as when you open the model
+picker. Quota Pulse asks when you press Refresh, and otherwise at most once a
+day while the Usage page is open (a failed attempt also waits a day). The
+status bar chip never asks. `SECURITY.md` has the details.
+
+When Reset Watch has numbers for a connected service, you see them. When it
+does not, the card says "Connected · no usage numbers" and "Reset Watch
+returned no usage numbers for this service." For Grok it adds: Reset Watch
+uses the Grok CLI login to check limits; if you haven't signed in, run
+`grok login`.
+
+Hide any of them under Settings. Services Reset Watch finds that Hermes does
+not list (Cursor, for example) still show as before. If Hermes is too old to
+answer, the page works exactly like 1.2.
 
 ## Requires Reset Watch
 
@@ -142,9 +171,14 @@ Edit `src/plugin.src.js`, never the generated files in `dist/` and `desktop/`. O
 `dist` is out of date with `src`.
 
 `tests/harness.html` is a single offline file. Open it in a browser to look at
-the real components with mock data: eight scenarios, a slider for Claude's
+the real components with mock data: scenarios, a slider for Claude's
 percent, and a light/dark switch. It uses a tiny fake runtime, so the app's own
 buttons, switches, tooltips and popover are replaced by plain fallbacks there.
+
+Optional real React Query integration (no dependency install): point
+`QP_QUERY_CORE` at the installed TanStack query-core ESM entry, then run
+`node --test tests/query-core.integration.mjs`. It checks failed focus attempts,
+skipped-state preservation, the five-minute poll, owner isolation and deduping.
 
 To add a service, add one entry to `PROVIDERS` in `src/plugin.src.js` (id, name,
 logo, probe provider key) and, if it is new, its logo to
@@ -157,7 +191,7 @@ Not in v1:
 - Pace-aware warnings: soften or raise the warning based on time until reset.
 - Usage history sparkline.
 - Gemini data.
-- Grok through the Hermes xai-oauth login, so the Grok CLI is not needed.
+- Grok numbers through the Hermes xai-oauth login, so the Grok CLI is not needed (proposed upstream in Reset Watch).
 
 ## License
 
