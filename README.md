@@ -117,7 +117,9 @@ reload, open Capabilities → Plugins and turn on Quota Pulse's Desktop switch.
 
 - Update both later with `hermes plugins update hermes-resetwatch` and
   `hermes plugins update quota-pulse`. Reset Watch fixes reach Quota Pulse as
-  soon as Reset Watch is updated; there is no copy of its code here.
+  soon as Reset Watch is updated; there is no bundled copy of its Python probe
+  here. Quota Pulse's JavaScript data layer is adapted from Reset Watch under
+  MIT (see NOTICE).
 - Remove with `hermes plugins remove quota-pulse` (and `hermes plugins remove
   hermes-resetwatch` if nothing else uses it).
 - If Reset Watch is missing, the Usage page shows its install command with a
